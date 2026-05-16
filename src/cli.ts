@@ -1,4 +1,5 @@
 import process from 'node:process';
+import os from 'node:os';
 import { Command } from 'commander';
 import pc from 'picocolors';
 import { runCanonicalTailwind } from './index.js';
@@ -9,6 +10,7 @@ type CliOptions = {
   dryRun?: boolean;
   collapse?: boolean;
   rem?: string;
+  jobs?: string;
   json?: boolean;
   verbose?: boolean;
 };
@@ -26,6 +28,7 @@ program
   .option('--css <file>', 'Tailwind CSS entrypoint')
   .option('--collapse', 'canonicalize whole class lists and collapse compatible utilities')
   .option('--rem <number>', 'root font size used by Tailwind canonicalization', '16')
+  .option('--jobs <number>', 'number of worker threads to use', String(os.availableParallelism()))
   .option('--json', 'print JSON output')
   .option('--verbose', 'print skipped literals')
   .action(async (target: string, cliOptions: CliOptions) => {
@@ -41,6 +44,7 @@ program
   .option('--dry-run', 'show changes without writing files')
   .option('--collapse', 'canonicalize whole class lists and collapse compatible utilities')
   .option('--rem <number>', 'root font size used by Tailwind canonicalization', '16')
+  .option('--jobs <number>', 'number of worker threads to use', String(os.availableParallelism()))
   .option('--json', 'print JSON output')
   .option('--verbose', 'print skipped literals')
   .action(async (target: string, cliOptions: CliOptions) => {
@@ -63,6 +67,10 @@ async function execute(command: 'check' | 'fix', target: string, cliOptions: Cli
   if (!Number.isFinite(rem) || rem <= 0) {
     throw new Error('--rem must be a positive number.');
   }
+  const jobs = Number(cliOptions.jobs ?? os.availableParallelism());
+  if (!Number.isInteger(jobs) || jobs <= 0) {
+    throw new Error('--jobs must be a positive integer.');
+  }
 
   const options: CanonicalizeRunOptions = {
     cwd: process.cwd(),
@@ -71,6 +79,7 @@ async function execute(command: 'check' | 'fix', target: string, cliOptions: Cli
     dryRun: Boolean(cliOptions.dryRun),
     collapse: Boolean(cliOptions.collapse),
     rem,
+    jobs,
     json: Boolean(cliOptions.json),
     verbose: Boolean(cliOptions.verbose),
   };

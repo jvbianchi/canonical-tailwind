@@ -17,6 +17,8 @@ const STATIC_CLASS_ATTRIBUTE_RE =
   /(?<![:\w-])(?:class|className)\s*=\s*(["'])([\s\S]*?)\1/g;
 const VUE_CLASS_BINDING_RE =
   /(?<![\w-])(?::class|v-bind:class)\s*=\s*(["'])([\s\S]*?)\1/g;
+const VUE_BOUND_ATTRIBUTE_RE =
+  /(?<![\w-])(?::[\w:-]+|v-bind:[\w:-]+)\s*=\s*(["'])([\s\S]*?)\1/g;
 const CLASS_HELPERS = new Set(['clsx', 'cn', 'cva', 'tv', 'twMerge']);
 
 export function processSource(
@@ -57,6 +59,7 @@ export function processSource(
 
   collectStaticClassAttributes(source).forEach(handleLiteral);
   collectVueClassBindingLiterals(source).forEach(handleLiteral);
+  collectVueBoundAttributeLiterals(source).forEach(handleLiteral);
   collectHelperCallLiterals(source).forEach(handleLiteral);
 
   return {
@@ -126,6 +129,19 @@ function collectStaticClassAttributes(source: string): LiteralRange[] {
 function collectVueClassBindingLiterals(source: string): LiteralRange[] {
   const ranges: LiteralRange[] = [];
   for (const match of source.matchAll(VUE_CLASS_BINDING_RE)) {
+    if (match.index === undefined) {
+      continue;
+    }
+    const expression = match[2] ?? '';
+    const expressionStart = match.index + match[0].indexOf(expression);
+    ranges.push(...collectStringLiterals(expression, expressionStart));
+  }
+  return ranges;
+}
+
+function collectVueBoundAttributeLiterals(source: string): LiteralRange[] {
+  const ranges: LiteralRange[] = [];
+  for (const match of source.matchAll(VUE_BOUND_ATTRIBUTE_RE)) {
     if (match.index === undefined) {
       continue;
     }

@@ -8,6 +8,7 @@ const designSystem: DesignSystem = {
       if (candidate === 'overflow-ellipsis') return 'text-ellipsis';
       if (candidate === 'start-4') return 'inset-s-4';
       if (candidate === '[color:red]/100') return 'text-[red]';
+      if (candidate === 'max-w-[540px]') return 'max-w-135';
       return candidate;
     });
   },
@@ -36,6 +37,19 @@ describe('processSource', () => {
 
     expect(result.output).toBe(
       '<div :class="[active ? \'text-ellipsis\' : \'inset-s-4\']"></div>',
+    );
+  });
+
+  it('rewrites class strings inside Vue bound attribute expressions', () => {
+    const result = processSource(
+      '<USlideover :ui="{ content: \'w-full max-w-[540px]\' }" />',
+      'fixture.vue',
+      designSystem,
+      { collapse: false, rem: 16 },
+    );
+
+    expect(result.output).toBe(
+      '<USlideover :ui="{ content: \'w-full max-w-135\' }" />',
     );
   });
 

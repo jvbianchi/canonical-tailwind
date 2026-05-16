@@ -7,6 +7,7 @@ export type CanonicalizeRunOptions = {
   dryRun: boolean;
   collapse: boolean;
   rem: number;
+  jobs: number;
   json: boolean;
   verbose: boolean;
 };
