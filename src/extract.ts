@@ -10,6 +10,7 @@ type LiteralRange = {
 type ProcessOptions = {
   collapse: boolean;
   rem: number;
+  tokenCache?: Map<string, string>;
 };
 
 const STATIC_CLASS_ATTRIBUTE_RE =
@@ -85,13 +86,28 @@ function canonicalizeClassList(
         collapse: true,
         logicalToPhysical: true,
       })
-    : tokens.map((token) => designSystem.canonicalizeCandidates([token], { rem: options.rem })[0]);
+    : tokens.map((token) => canonicalizeToken(token, designSystem, options));
 
   if (canonicalTokens.some((token) => typeof token !== 'string' || token.length === 0)) {
     return value;
   }
 
   return canonicalTokens.join(' ');
+}
+
+function canonicalizeToken(
+  token: string,
+  designSystem: DesignSystem,
+  options: ProcessOptions,
+): string {
+  const cached = options.tokenCache?.get(token);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const canonical = designSystem.canonicalizeCandidates([token], { rem: options.rem })[0] ?? token;
+  options.tokenCache?.set(token, canonical);
+  return canonical;
 }
 
 function collectStaticClassAttributes(source: string): LiteralRange[] {

@@ -1,5 +1,6 @@
 import process from 'node:process';
 import { Command } from 'commander';
+import pc from 'picocolors';
 import { runCanonicalTailwind } from './index.js';
 import type { CanonicalizeRunOptions, RunResult } from './types.js';
 
@@ -92,34 +93,41 @@ function printResult(result: RunResult, options: { json: boolean; dryRun: boolea
     return;
   }
 
-  console.log(`CSS: ${result.cssFile}`);
+  const color = pc.createColors(process.stdout.isTTY && !process.env.NO_COLOR);
+  console.log(`${color.dim('CSS:')} ${color.cyan(result.cssFile)}`);
   if (options.dryRun) {
-    console.log('Dry run: no files were written.');
+    console.log(color.yellow('Dry run: no files were written.'));
   }
-  console.log(`Scanned ${result.filesScanned} files.`);
+  console.log(`${color.dim('Scanned')} ${color.bold(String(result.filesScanned))} ${color.dim('files.')}`);
 
   if (result.replacements.length > 0) {
-    console.log('Summary:');
-    for (const [file, count] of summarizeByFile(result)) {
-      console.log(`  ${file}: ${count} replacement${count === 1 ? '' : 's'}`);
-    }
-    console.log('Details:');
-  }
-
-  for (const replacement of result.replacements) {
     console.log(
-      `${replacement.file}:${replacement.line}:${replacement.column} ${replacement.from} -> ${replacement.to}`,
+      `${color.green('Found')} ${color.bold(String(result.replacements.length))} replacement${result.replacements.length === 1 ? '' : 's'} in ${color.bold(String(result.filesChanged))} file${result.filesChanged === 1 ? '' : 's'}.`,
     );
+    console.log('');
+
+    for (const [file, count] of summarizeByFile(result)) {
+      console.log(`${color.cyan(file)} ${color.dim(`(${count})`)}`);
+      for (const replacement of result.replacements.filter(
+        (item) => item.file === file,
+      )) {
+        console.log(`  ${color.dim(`L${replacement.line}:C${replacement.column}`)}`);
+        for (const change of summarizeClassChanges(replacement.from, replacement.to)) {
+          console.log(`    ${formatChange(change, color)}`);
+        }
+      }
+      console.log('');
+    }
   }
 
   if (result.skipped.length > 0) {
     for (const skipped of result.skipped) {
-      console.log(`${skipped.file}: skipped ${skipped.reason}`);
+      console.log(`${color.cyan(skipped.file)}: ${color.yellow('skipped')} ${skipped.reason}`);
     }
   }
 
   console.log(
-    `${result.replacements.length} replacements in ${result.filesChanged} files.`,
+    `${color.bold(String(result.replacements.length))} replacements in ${color.bold(String(result.filesChanged))} files.`,
   );
 }
 
@@ -131,4 +139,36 @@ function summarizeByFile(result: RunResult): Array<[string, number]> {
   return Array.from(summary.entries()).sort(([left], [right]) =>
     left.localeCompare(right),
   );
+}
+
+function summarizeClassChanges(from: string, to: string): string[] {
+  const fromTokens = from.trim().split(/\s+/).filter(Boolean);
+  const toTokens = to.trim().split(/\s+/).filter(Boolean);
+
+  if (fromTokens.length === toTokens.length) {
+    const changed = fromTokens
+      .map((fromToken, index) => [fromToken, toTokens[index]] as const)
+      .filter(([fromToken, toToken]) => fromToken !== toToken);
+
+    if (changed.length > 0) {
+      return changed.map(([fromToken, toToken]) => `${fromToken} -> ${toToken}`);
+    }
+  }
+
+  return [`- ${from}`, `+ ${to}`];
+}
+
+function formatChange(change: string, color: ReturnType<typeof pc.createColors>): string {
+  const arrow = ' -> ';
+  if (change.includes(arrow)) {
+    const [from, to] = change.split(arrow);
+    return `${color.red(from)} ${color.dim('->')} ${color.green(to ?? '')}`;
+  }
+  if (change.startsWith('- ')) {
+    return color.red(change);
+  }
+  if (change.startsWith('+ ')) {
+    return color.green(change);
+  }
+  return change;
 }

@@ -12,6 +12,7 @@ export async function runCanonicalTailwind(
   const cssFile = await findCssFile(options.cwd, options.css);
   const designSystem = await loadDesignSystem(cssFile);
   const files = await findTargetFiles(options.cwd, options.target);
+  const tokenCache = new Map<string, string>();
   const replacements = [];
   const skipped = [];
   let filesChanged = 0;
@@ -21,6 +22,7 @@ export async function runCanonicalTailwind(
     const result = processSource(source, path.relative(options.cwd, file), designSystem, {
       collapse: options.collapse,
       rem: options.rem,
+      tokenCache,
     });
 
     if (result.replacements.length > 0) {
