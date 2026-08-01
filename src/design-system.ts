@@ -13,7 +13,9 @@ export async function loadDesignSystem(cssFile: string): Promise<DesignSystem> {
     !loaded ||
     typeof (loaded as Partial<DesignSystem>).canonicalizeCandidates !== 'function'
   ) {
-    throw new Error('Tailwind v4.1.15+ is required: canonicalizeCandidates is unavailable.');
+    throw new Error(
+      'The installed Tailwind engine does not expose canonicalizeCandidates().',
+    );
   }
 
   return loaded as DesignSystem;

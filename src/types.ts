@@ -8,7 +8,6 @@ export type CanonicalizeRunOptions = {
   collapse: boolean;
   rem: number;
   jobs: number;
-  json: boolean;
   verbose: boolean;
 };
 
@@ -18,13 +17,6 @@ export type Replacement = {
   column: number;
   from: string;
   to: string;
-};
-
-export type FileResult = {
-  file: string;
-  replacements: Replacement[];
-  skipped: string[];
-  changed: boolean;
 };
 
 export type RunResult = {

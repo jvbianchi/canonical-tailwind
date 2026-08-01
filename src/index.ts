@@ -1,26 +1,26 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import {
+  analyzeFileBatch,
+  type AnalyzedFile,
+  type WorkerFile,
+  type WorkerPayload,
+} from './analyze.js';
 import { findCssFile, findTargetFiles } from './files.js';
 import { loadDesignSystem } from './design-system.js';
-import { processSource } from './extract.js';
-import type { CanonicalizeRunOptions, Replacement, RunResult } from './types.js';
+import type { CanonicalizeRunOptions, RunResult } from './types.js';
 
-type WorkerFile = {
-  index: number;
-  path: string;
-};
-
-type WorkerFileResult = {
-  index: number;
-  file: string;
-  replacements: Replacement[];
-  skipped: string[];
-  changed: boolean;
-};
+export const MAX_WORKERS = 8;
 
 type WorkerResult = {
-  files: WorkerFileResult[];
+  files: AnalyzedFile[];
+};
+
+type RunningWorker = {
+  worker: Worker;
+  result: Promise<WorkerResult>;
 };
 
 export async function runCanonicalTailwind(
@@ -29,8 +29,12 @@ export async function runCanonicalTailwind(
 ): Promise<RunResult> {
   const cssFile = await findCssFile(options.cwd, options.css);
   const files = await findTargetFiles(options.cwd, options.target);
-  const results = await processFiles(command, options, cssFile, files);
+  const results = await analyzeFiles(options, cssFile, files);
   results.sort((left, right) => left.index - right.index);
+
+  if (command === 'fix' && !options.dryRun) {
+    await writeChangesAtomically(results);
+  }
 
   const replacements = results.flatMap((result) => result.replacements);
   const skipped = options.verbose
@@ -52,15 +56,21 @@ export async function runCanonicalTailwind(
   };
 }
 
-async function processFiles(
-  command: 'check' | 'fix',
+async function analyzeFiles(
   options: CanonicalizeRunOptions,
   cssFile: string,
   files: string[],
-): Promise<WorkerFileResult[]> {
-  const jobs = Math.min(options.jobs, files.length);
+): Promise<AnalyzedFile[]> {
+  const requestedJobs = Number.isFinite(options.jobs) ? Math.trunc(options.jobs) : 1;
+  const jobs = Math.min(Math.max(1, requestedJobs), MAX_WORKERS, files.length);
   if (jobs <= 1) {
-    return processFilesSequentially(command, options, cssFile, files);
+    const designSystem = await loadDesignSystem(cssFile);
+    return analyzeFileBatch(
+      files.map((file, index) => ({ index, path: file })),
+      options.cwd,
+      designSystem,
+      options,
+    );
   }
 
   const chunks: WorkerFile[][] = Array.from({ length: jobs }, () => []);
@@ -68,75 +78,102 @@ async function processFiles(
     chunks[index % jobs]?.push({ index, path: file });
   });
 
-  const results = await Promise.all(
-    chunks.filter((chunk) => chunk.length > 0).map((chunk) =>
-      runWorker({
-        command,
-        cssFile,
-        cwd: options.cwd,
-        dryRun: options.dryRun,
-        collapse: options.collapse,
-        rem: options.rem,
-        files: chunk,
-      }),
-    ),
-  );
-
-  return results.flatMap((result) => result.files);
-}
-
-async function processFilesSequentially(
-  command: 'check' | 'fix',
-  options: CanonicalizeRunOptions,
-  cssFile: string,
-  files: string[],
-): Promise<WorkerFileResult[]> {
-  const designSystem = await loadDesignSystem(cssFile);
-  const tokenCache = new Map<string, string>();
-  const results: WorkerFileResult[] = [];
-
-  for (const [index, file] of files.entries()) {
-    const source = await fs.readFile(file, 'utf8');
-    const relativeFile = path.relative(options.cwd, file);
-    const result = processSource(source, relativeFile, designSystem, {
-      collapse: options.collapse,
-      rem: options.rem,
-      tokenCache,
-    });
-
-    const changed = result.replacements.length > 0;
-    if (changed && command === 'fix' && !options.dryRun) {
-      await fs.writeFile(file, result.output);
+  const workers: RunningWorker[] = [];
+  try {
+    for (const chunk of chunks.filter((candidate) => candidate.length > 0)) {
+      workers.push(
+        startWorker({
+          cssFile,
+          cwd: options.cwd,
+          collapse: options.collapse,
+          rem: options.rem,
+          files: chunk,
+        }),
+      );
     }
-
-    results.push({
-      index,
-      file: relativeFile,
-      replacements: result.replacements,
-      skipped: result.skipped,
-      changed,
-    });
+  } catch (error) {
+    await Promise.allSettled(workers.map(({ worker }) => worker.terminate()));
+    await Promise.allSettled(workers.map(({ result }) => result));
+    throw error;
   }
 
-  return results;
+  try {
+    const results = await Promise.all(workers.map(({ result }) => result));
+    return results.flatMap((result) => result.files);
+  } catch (error) {
+    await Promise.allSettled(workers.map(({ worker }) => worker.terminate()));
+    await Promise.allSettled(workers.map(({ result }) => result));
+    throw error;
+  }
 }
 
-function runWorker(workerData: object): Promise<WorkerResult> {
+async function writeChangesAtomically(results: AnalyzedFile[]): Promise<void> {
+  const prepared: Array<{ destination: string; temporary: string }> = [];
+
+  try {
+    for (const result of results) {
+      if (!result.changed || result.output === undefined) {
+        continue;
+      }
+
+      const stat = await fs.stat(result.absoluteFile);
+      const temporary = path.join(
+        path.dirname(result.absoluteFile),
+        `.canonical-tailwind-${process.pid}-${randomUUID()}.tmp`,
+      );
+
+      try {
+        const handle = await fs.open(temporary, 'wx', stat.mode & 0o7777);
+        try {
+          await handle.writeFile(result.output, 'utf8');
+          await handle.chmod(stat.mode & 0o7777);
+        } finally {
+          await handle.close();
+        }
+      } catch (error) {
+        await fs.unlink(temporary).catch(() => undefined);
+        throw error;
+      }
+
+      prepared.push({ destination: result.absoluteFile, temporary });
+    }
+
+    for (const file of prepared) {
+      await fs.rename(file.temporary, file.destination);
+    }
+  } catch (error) {
+    await Promise.allSettled(prepared.map(({ temporary }) => fs.unlink(temporary)));
+    throw error;
+  }
+}
+
+function startWorker(workerData: WorkerPayload): RunningWorker {
   const workerUrl = new URL(
     import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js',
     import.meta.url,
   );
+  const worker = new Worker(workerUrl, { workerData });
+  const result = new Promise<WorkerResult>((resolve, reject) => {
+    let settled = false;
 
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(workerUrl, { workerData });
     worker.once('message', (message: WorkerResult) => {
+      settled = true;
       resolve(message);
     });
-    worker.once('error', reject);
+    worker.once('error', (error) => {
+      settled = true;
+      reject(error);
+    });
     worker.once('exit', (code) => {
-      if (code !== 0) {
-        reject(new Error(`Worker stopped with exit code ${code}.`));
+      if (!settled) {
+        reject(
+          code === 0
+            ? new Error('Worker stopped without returning a result.')
+            : new Error(`Worker stopped with exit code ${code}.`),
+        );
       }
     });
   });
+
+  return { worker, result };
 }

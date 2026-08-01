@@ -5,13 +5,13 @@
     "": {
       "name": "canonical-tailwind",
       "dependencies": {
-        "@tailwindcss/node": "^4.3.3",
-        "commander": "^15.0.0",
+        "@tailwindcss/node": "4.3.3",
+        "commander": "15.0.0",
         "fast-glob": "^3.3.3",
         "ignore": "^7.0.6",
         "magic-string": "^1.1.0",
         "picocolors": "1.1.1",
-        "tailwindcss": "^4.3.3",
+        "tailwindcss": "4.3.3",
       },
       "devDependencies": {
         "@types/node": "^26.1.2",

@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 
+import { createRequire } from 'node:module';
 import process from 'node:process';
-import os from 'node:os';
 import { Command } from 'commander';
 import pc from 'picocolors';
-import { runCanonicalTailwind } from './index.js';
+import { MAX_WORKERS, runCanonicalTailwind } from './index.js';
 import type { CanonicalizeRunOptions, RunResult } from './types.js';
+
+const packageJson = createRequire(import.meta.url)('../package.json') as {
+  version: string;
+};
 
 type CliOptions = {
   css?: string;
@@ -22,7 +26,7 @@ const program = new Command();
 program
   .name('canonical-tailwind')
   .description('Repo-wide Tailwind v4 canonical class converter.')
-  .version('0.1.0');
+  .version(packageJson.version);
 
 program
   .command('check')
@@ -30,7 +34,7 @@ program
   .option('--css <file>', 'Tailwind CSS entrypoint')
   .option('--collapse', 'canonicalize whole class lists and collapse compatible utilities')
   .option('--rem <number>', 'root font size used by Tailwind canonicalization', '16')
-  .option('--jobs <number>', 'number of worker threads to use', String(os.availableParallelism()))
+  .option('--jobs <number>', `number of analysis workers to use (max ${MAX_WORKERS})`, '1')
   .option('--json', 'print JSON output')
   .option('--verbose', 'print skipped literals')
   .action(async (target: string, cliOptions: CliOptions) => {
@@ -46,7 +50,7 @@ program
   .option('--dry-run', 'show changes without writing files')
   .option('--collapse', 'canonicalize whole class lists and collapse compatible utilities')
   .option('--rem <number>', 'root font size used by Tailwind canonicalization', '16')
-  .option('--jobs <number>', 'number of worker threads to use', String(os.availableParallelism()))
+  .option('--jobs <number>', `number of analysis workers to use (max ${MAX_WORKERS})`, '1')
   .option('--json', 'print JSON output')
   .option('--verbose', 'print skipped literals')
   .action(async (target: string, cliOptions: CliOptions) => {
@@ -69,9 +73,9 @@ async function execute(command: 'check' | 'fix', target: string, cliOptions: Cli
   if (!Number.isFinite(rem) || rem <= 0) {
     throw new Error('--rem must be a positive number.');
   }
-  const jobs = Number(cliOptions.jobs ?? os.availableParallelism());
-  if (!Number.isInteger(jobs) || jobs <= 0) {
-    throw new Error('--jobs must be a positive integer.');
+  const jobs = Number(cliOptions.jobs ?? 1);
+  if (!Number.isInteger(jobs) || jobs <= 0 || jobs > MAX_WORKERS) {
+    throw new Error(`--jobs must be an integer between 1 and ${MAX_WORKERS}.`);
   }
 
   const options: CanonicalizeRunOptions = {
@@ -82,7 +86,6 @@ async function execute(command: 'check' | 'fix', target: string, cliOptions: Cli
     collapse: Boolean(cliOptions.collapse),
     rem,
     jobs,
-    json: Boolean(cliOptions.json),
     verbose: Boolean(cliOptions.verbose),
   };
 
@@ -117,11 +120,9 @@ function printResult(result: RunResult, options: { json: boolean; dryRun: boolea
     );
     console.log('');
 
-    for (const [file, count] of summarizeByFile(result)) {
-      console.log(`${color.cyan(file)} ${color.dim(`(${count})`)}`);
-      for (const replacement of result.replacements.filter(
-        (item) => item.file === file,
-      )) {
+    for (const [file, replacements] of groupReplacementsByFile(result)) {
+      console.log(`${color.cyan(file)} ${color.dim(`(${replacements.length})`)}`);
+      for (const replacement of replacements) {
         console.log(`  ${color.dim(`L${replacement.line}:C${replacement.column}`)}`);
         for (const change of summarizeClassChanges(replacement.from, replacement.to)) {
           console.log(`    ${formatChange(change, color)}`);
@@ -142,12 +143,16 @@ function printResult(result: RunResult, options: { json: boolean; dryRun: boolea
   );
 }
 
-function summarizeByFile(result: RunResult): Array<[string, number]> {
-  const summary = new Map<string, number>();
+function groupReplacementsByFile(
+  result: RunResult,
+): Array<[string, RunResult['replacements']]> {
+  const groups = new Map<string, RunResult['replacements']>();
   for (const replacement of result.replacements) {
-    summary.set(replacement.file, (summary.get(replacement.file) ?? 0) + 1);
+    const replacements = groups.get(replacement.file) ?? [];
+    replacements.push(replacement);
+    groups.set(replacement.file, replacements);
   }
-  return Array.from(summary.entries()).sort(([left], [right]) =>
+  return Array.from(groups.entries()).sort(([left], [right]) =>
     left.localeCompare(right),
   );
 }
